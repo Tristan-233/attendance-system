@@ -9,13 +9,13 @@ Flask 版學生/員工簽到退系統
 - 忘記簽退防呆：
   1. 若使用者忘記簽退，系統會自動補上該日 22:00 的簽退紀錄
   2. 若使用者隔天才登入或打卡，系統會先自動補齊舊的未簽退紀錄
-- 管理員註冊登入、補登、查看紀錄、查看員工、修改每月應到時數、匯出報表
+- 管理員補登、查看紀錄、查看員工、修改每月應到時數、匯出報表
 
 安裝：
     pip install flask pandas openpyxl waitress
 
 啟動：
-    python attendance_system_admin_register.py
+    python attendance_system_clean_user.py
 
 區網使用：
     http://主機IP:5000/
@@ -58,7 +58,6 @@ except Exception:
 REQUIRED_HOURS_PER_MONTH = 38.0
 DATA_FILE = os.path.join(BASE_DIR, "attendance.xlsx")
 USER_FILE = os.path.join(BASE_DIR, "users.xlsx")
-ADMIN_FILE = os.path.join(BASE_DIR, "admins.xlsx")
 MANUAL_FILE = os.path.join(BASE_DIR, "manual_log.xlsx")
 EXPORT_DIR = os.path.join(BASE_DIR, "exports")
 
@@ -66,9 +65,10 @@ Path(EXPORT_DIR).mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
 app.secret_key = "attendance-flask-secret-key-change-me"
+ADMIN_USERNAME = "admin"
+ADMIN_PASSWORD = "wu220715"
 
 USER_COLUMNS = ["學號", "姓名", "每月應到時數", "密碼雜湊", "需重設密碼"]
-ADMIN_COLUMNS = ["帳號", "姓名", "密碼雜湊", "建立時間"]
 ATTENDANCE_COLUMNS = ["學號", "簽到類型", "時間", "備註"]
 AUTO_CHECKOUT_TIME = time(22, 0, 0)
 AUTO_NOTE_PREFIX = "系統自動簽退"
@@ -88,8 +88,6 @@ def touch_files() -> None:
         pd.DataFrame(columns=ATTENDANCE_COLUMNS).to_excel(DATA_FILE, index=False)
     if not os.path.exists(USER_FILE):
         pd.DataFrame(columns=USER_COLUMNS).to_excel(USER_FILE, index=False)
-    if not os.path.exists(ADMIN_FILE):
-        pd.DataFrame(columns=ADMIN_COLUMNS).to_excel(ADMIN_FILE, index=False)
     if not os.path.exists(MANUAL_FILE):
         pd.DataFrame(columns=["學號", "簽到類型", "時間", "備註"]).to_excel(MANUAL_FILE, index=False)
 
@@ -161,31 +159,6 @@ def save_users(df: pd.DataFrame) -> None:
     save_df.to_excel(USER_FILE, index=False)
 
 
-def load_admins() -> pd.DataFrame:
-    touch_files()
-    admins = pd.read_excel(ADMIN_FILE, dtype={"帳號": str, "姓名": str, "密碼雜湊": str, "建立時間": str})
-    for col in ADMIN_COLUMNS:
-        if col not in admins.columns:
-            admins[col] = ""
-    admins["帳號"] = admins["帳號"].fillna("").astype(str).str.strip()
-    admins["姓名"] = admins["姓名"].fillna("").astype(str).str.strip()
-    admins["密碼雜湊"] = admins["密碼雜湊"].fillna("").astype(str)
-    admins["建立時間"] = admins["建立時間"].fillna("").astype(str)
-    admins = admins[ADMIN_COLUMNS]
-    save_admins(admins)
-    return admins
-
-
-def save_admins(df: pd.DataFrame) -> None:
-    ensure_openpyxl()
-    save_df = df.copy()
-    for col in ADMIN_COLUMNS:
-        if col not in save_df.columns:
-            save_df[col] = ""
-    save_df = save_df[ADMIN_COLUMNS]
-    save_df.to_excel(ADMIN_FILE, index=False)
-
-
 def save_manual_log(sid: str, action: str, t: datetime, note: str = "") -> None:
     ensure_openpyxl()
     if os.path.exists(MANUAL_FILE):
@@ -202,52 +175,6 @@ def save_manual_log(sid: str, action: str, t: datetime, note: str = "") -> None:
 # ===================== 共用工具 =====================
 def is_admin() -> bool:
     return bool(session.get("is_admin", False))
-
-
-def current_admin_username() -> Optional[str]:
-    username = session.get("admin_username")
-    return str(username) if username else None
-
-
-def valid_admin_username(username: str) -> bool:
-    return bool(re.match(r"^[A-Za-z0-9_]{4,30}$", username or ""))
-
-
-def admin_count() -> int:
-    return len(load_admins())
-
-
-def add_admin(username: str, name: str, password: str) -> Tuple[bool, str]:
-    username = username.strip()
-    name = name.strip()
-    if not valid_admin_username(username):
-        return False, "管理員帳號需為 4 到 30 個字，只能使用英文、數字與底線。"
-    if not name:
-        return False, "請輸入管理員姓名。"
-    if len(password) < 6:
-        return False, "密碼至少需要 6 個字元。"
-    admins = load_admins()
-    if (admins["帳號"].astype(str) == username).any():
-        return False, "此管理員帳號已存在。"
-    admins.loc[len(admins)] = [
-        username,
-        name,
-        generate_password_hash(password),
-        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    ]
-    save_admins(admins)
-    return True, "管理員帳號已建立。"
-
-
-def verify_admin_password(username: str, password: str) -> bool:
-    admins = load_admins()
-    row = admins[admins["帳號"].astype(str) == username.strip()]
-    if row.empty:
-        return False
-    pw_hash = str(row.iloc[0].get("密碼雜湊", "") or "")
-    if not pw_hash:
-        return False
-    return check_password_hash(pw_hash, password)
 
 
 def current_user_sid() -> Optional[str]:
@@ -359,6 +286,29 @@ def parse_date_time(date_str: str, time_str: str) -> datetime:
     d = datetime.strptime(date_str, "%Y-%m-%d").date()
     tm = datetime.strptime(time_str, "%H:%M").time()
     return datetime.combine(d, tm)
+
+
+def format_hours_minutes(hours: float) -> str:
+    """
+    將十進位小時轉成使用者較容易閱讀的「X 小時 Y 分鐘」格式。
+    例如：1.5 -> 1 小時 30 分鐘；0.25 -> 15 分鐘。
+    """
+    try:
+        total_minutes = int(round(float(hours) * 60))
+    except (TypeError, ValueError):
+        total_minutes = 0
+
+    if total_minutes < 0:
+        total_minutes = 0
+
+    h = total_minutes // 60
+    m = total_minutes % 60
+
+    if h == 0:
+        return f"{m} 分鐘"
+    if m == 0:
+        return f"{h} 小時"
+    return f"{h} 小時 {m} 分鐘"
 
 
 # ===================== 時數與防呆邏輯 =====================
@@ -708,78 +658,629 @@ BASE_HTML = """
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }}</title>
   <style>
-    :root { --primary:#4f46e5; --primary-2:#7c3aed; --bg:#f4f7fb; --card:rgba(255,255,255,.94); --text:#18212f; --muted:#5f6b7a; --line:#d9e1ec; --success-bg:#e9f9ee; --success-text:#137333; --warning-bg:#fff8db; --warning-text:#8a6700; --danger-bg:#ffe9e7; --danger-text:#b3261e; --shadow:0 18px 45px rgba(79,70,229,.10); --radius:20px; }
+    :root {
+      --primary:#1e40af;
+      --primary-2:#2563eb;
+      --primary-soft:#eff6ff;
+      --accent:#0f172a;
+      --bg:#f3f6fa;
+      --surface:#ffffff;
+      --surface-soft:#f8fafc;
+      --surface-muted:#f1f5f9;
+      --card:#ffffff;
+      --text:#0f172a;
+      --muted:#64748b;
+      --muted-2:#94a3b8;
+      --line:#dbe3ee;
+      --line-soft:#edf2f7;
+      --success-bg:#ecfdf5;
+      --success-text:#047857;
+      --warning-bg:#fffbeb;
+      --warning-text:#b45309;
+      --danger-bg:#fef2f2;
+      --danger-text:#b91c1c;
+      --shadow:0 20px 55px rgba(15,23,42,.10);
+      --shadow-soft:0 10px 30px rgba(15,23,42,.07);
+      --shadow-xs:0 1px 2px rgba(15,23,42,.06);
+      --radius:20px;
+      --radius-sm:14px;
+    }
+
     * { box-sizing:border-box; }
-    body { margin:0; font-family:Arial,"Noto Sans TC",sans-serif; color:var(--text); background:radial-gradient(circle at top left,rgba(124,58,237,.16),transparent 28%),radial-gradient(circle at top right,rgba(79,70,229,.14),transparent 24%),linear-gradient(180deg,#f8fbff 0%,var(--bg) 100%); }
-    .wrap { max-width:1180px; margin:0 auto; padding:28px 18px 40px; }
-    .hero { background:linear-gradient(135deg,rgba(79,70,229,.96),rgba(124,58,237,.92)); color:#fff; border-radius:28px; padding:28px; box-shadow:var(--shadow); margin-bottom:22px; }
-    .hero h1 { margin:0 0 8px; font-size:30px; }
-    .hero p { margin:0; opacity:.92; }
-    .nav { display:flex; flex-wrap:wrap; gap:10px; margin-top:18px; }
-    .nav a { text-decoration:none; color:#fff; padding:10px 14px; border-radius:999px; background:rgba(255,255,255,.16); border:1px solid rgba(255,255,255,.18); font-size:14px; font-weight:700; }
-    .nav a:hover { background:rgba(255,255,255,.24); }
-    .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; margin:18px 0 22px; }
-    .stat { background:var(--card); border:1px solid rgba(255,255,255,.65); border-radius:18px; box-shadow:var(--shadow); padding:18px; }
-    .stat .k { color:var(--muted); font-size:13px; margin-bottom:6px; }
-    .stat .v { font-size:28px; font-weight:800; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:18px; }
-    .card { background:var(--card); border:1px solid rgba(255,255,255,.7); border-radius:var(--radius); padding:22px; box-shadow:var(--shadow); }
-    .card h2,.card h3 { margin-top:0; margin-bottom:10px; }
-    .muted { color:var(--muted); }
-    .flash { padding:14px 16px; border-radius:16px; margin-bottom:16px; font-weight:700; border:1px solid transparent; }
-    .flash.success { background:var(--success-bg); color:var(--success-text); }
-    .flash.warning { background:var(--warning-bg); color:var(--warning-text); }
-    .flash.danger { background:var(--danger-bg); color:var(--danger-text); }
-    label { display:block; font-weight:800; margin:12px 0 7px; }
-    input,select,button,textarea { width:100%; padding:13px 14px; font-size:15px; border-radius:14px; border:1px solid var(--line); background:#fff; outline:none; }
-    input:focus,select:focus,textarea:focus { border-color:var(--primary); box-shadow:0 0 0 4px rgba(79,70,229,.12); }
-    button { background:linear-gradient(135deg,var(--primary),var(--primary-2)); color:#fff; border:none; cursor:pointer; font-weight:800; letter-spacing:.2px; box-shadow:0 12px 24px rgba(79,70,229,.18); }
-    button:hover { transform:translateY(-1px); }
-    button.secondary { background:linear-gradient(135deg,#475569,#64748b); }
-    button.danger { background:linear-gradient(135deg,#b3261e,#dc2626); }
-    .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-    .cta-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; }
-    .cta { display:block; text-decoration:none; color:inherit; background:linear-gradient(180deg,#fff,#f9fbff); border:1px solid var(--line); border-radius:18px; padding:20px; box-shadow:var(--shadow); }
-    .cta .big { font-size:22px; font-weight:800; margin-bottom:6px; }
-    .pill { display:inline-block; padding:6px 10px; border-radius:999px; font-size:12px; font-weight:800; }
-    .pill.in { background:#e8f7ee; color:#137333; }
-    .pill.out { background:#eef2ff; color:#4338ca; }
-    .pill.warn { background:#fff4d6; color:#8a6700; }
-    table { width:100%; border-collapse:collapse; font-size:14px; overflow:hidden; }
-    th,td { border-bottom:1px solid #e8edf5; padding:10px 8px; text-align:left; vertical-align:top; }
-    th { background:#f7f9fc; }
-    tr:hover td { background:#fafcff; }
+    html { min-height:100%; scroll-behavior:smooth; }
+    body {
+      margin:0;
+      font-family: Inter, Arial, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+      color:var(--text);
+      background:
+        radial-gradient(circle at 8% -10%, rgba(37,99,235,.14), transparent 30%),
+        radial-gradient(circle at 96% 0%, rgba(15,23,42,.10), transparent 28%),
+        linear-gradient(180deg,#f8fafc 0%,#f3f6fa 48%,#eef3f8 100%);
+      letter-spacing:.01em;
+      -webkit-font-smoothing:antialiased;
+      text-rendering:optimizeLegibility;
+    }
+
+    .wrap {
+      max-width:1220px;
+      margin:0 auto;
+      padding:28px 22px 48px;
+    }
+
+    .hero {
+      position:relative;
+      overflow:visible;
+      z-index:1000;
+      color:#fff;
+      border-radius:26px;
+      padding:28px 30px;
+      box-shadow:var(--shadow);
+      margin-bottom:24px;
+      border:1px solid rgba(255,255,255,.18);
+      background:
+        linear-gradient(135deg,rgba(15,23,42,.98) 0%,rgba(30,64,175,.96) 58%,rgba(37,99,235,.94) 100%);
+      isolation:isolate;
+    }
+
+
+    .hero::before {
+      content:"";
+      position:absolute;
+      inset:0;
+      background:
+        linear-gradient(90deg,rgba(255,255,255,.10) 0%,transparent 38%),
+        radial-gradient(circle at 86% 20%,rgba(255,255,255,.18),transparent 25%);
+      z-index:-1;
+    }
+
+    .hero::after {
+      content:"";
+      position:absolute;
+      right:-90px;
+      top:-120px;
+      width:320px;
+      height:320px;
+      border-radius:50%;
+      background:rgba(255,255,255,.10);
+      border:1px solid rgba(255,255,255,.16);
+      z-index:-1;
+    }
+
+    .hero h1 {
+      margin:0 0 8px;
+      font-size:31px;
+      font-weight:900;
+      letter-spacing:.02em;
+      line-height:1.2;
+    }
+
+    .hero p {
+      margin:0;
+      opacity:.86;
+      font-size:14px;
+      line-height:1.7;
+    }
+
+
+    .hero-topline {
+      position:relative;
+      display:flex;
+      align-items:flex-start;
+      justify-content:space-between;
+      gap:16px;
+      position:relative;
+      z-index:1200;
+    }
+
+    .hero-user-area {
+      flex:0 0 auto;
+      display:flex;
+      align-items:flex-start;
+      justify-content:flex-end;
+      padding-top:0;
+    }
+
+    .hero-copy {
+      min-width:0;
+    }
+
+    .user-menu {
+      position:relative;
+      flex:0 0 auto;
+      max-width:260px;
+    }
+
+    .user-menu summary {
+      list-style:none;
+      display:flex;
+      align-items:center;
+      gap:9px;
+      cursor:pointer;
+      padding:8px 11px 8px 8px;
+      border-radius:999px;
+      background:rgba(255,255,255,.14);
+      border:1px solid rgba(255,255,255,.24);
+      color:#fff;
+      box-shadow:0 1px 0 rgba(255,255,255,.08) inset;
+      backdrop-filter:blur(10px);
+      transition:background .18s ease, border-color .18s ease, transform .18s ease;
+    }
+
+    .user-menu summary::-webkit-details-marker {
+      display:none;
+    }
+
+    .user-menu summary:hover {
+      background:rgba(255,255,255,.22);
+      border-color:rgba(255,255,255,.34);
+      transform:translateY(-1px);
+    }
+
+    .user-menu .avatar {
+      width:30px;
+      height:30px;
+      border-radius:999px;
+      display:grid;
+      place-items:center;
+      background:rgba(255,255,255,.20);
+      font-weight:900;
+      font-size:14px;
+      flex:0 0 auto;
+    }
+
+    .user-menu .display-name {
+      font-size:13px;
+      font-weight:900;
+      line-height:1.25;
+      white-space:nowrap;
+      overflow:hidden;
+      text-overflow:ellipsis;
+      max-width:130px;
+    }
+
+    .user-menu .chevron {
+      font-size:10px;
+      opacity:.82;
+      transition:transform .18s ease;
+      margin-left:2px;
+    }
+
+    .user-menu[open] .chevron {
+      transform:rotate(180deg);
+    }
+
+    .user-dropdown {
+      position:absolute;
+      right:0;
+      top:calc(100% + 8px);
+      width:110px;
+      z-index:9999;
+      padding:14px;
+      border-radius:16px;
+      background:#ffffff;
+      border:1px solid rgba(226,232,240,.98);
+      color:#0f172a;
+      box-shadow:0 20px 55px rgba(15,23,42,.22);
+      backdrop-filter:blur(12px);
+    }
+
+    .user-dropdown::before {
+      display:none;
+    }
+
+    .user-dropdown .label {
+      color:#64748b;
+      font-size:12px;
+      font-weight:900;
+      margin-bottom:4px;
+    }
+
+    .user-dropdown .value {
+      color:#0f172a;
+      font-size:14px;
+      font-weight:900;
+      margin-bottom:10px;
+      word-break:break-all;
+    }
+
+    .user-dropdown .dropdown-link {
+      display:block;
+      width:100%;
+      text-decoration:none;
+      text-align:center;
+      margin-top:8px;
+      padding:10px 12px;
+      border-radius:12px;
+      background:#eff6ff;
+      color:#1d4ed8;
+      font-size:13px;
+      font-weight:900;
+      border:1px solid #dbeafe;
+    }
+
+    .nav {
+      display:block;
+      margin-top:20px;
+      position:relative;
+      z-index:40;
+    }
+
+    .nav-left {
+      display:flex;
+      align-items:center;
+      flex-wrap:wrap;
+      gap:10px;
+      min-width:0;
+    }
+
+    .nav-right {
+      grid-column:2;
+      grid-row:1;
+      justify-self:end;
+      align-self:start;
+      display:flex;
+      align-items:center;
+      position:relative;
+      z-index:80;
+    }
+
+    .nav a {
+      text-decoration:none;
+      color:#fff;
+      padding:9px 14px;
+      border-radius:999px;
+      background:rgba(255,255,255,.13);
+      border:1px solid rgba(255,255,255,.20);
+      font-size:14px;
+      font-weight:800;
+      backdrop-filter:blur(10px);
+      box-shadow:0 1px 0 rgba(255,255,255,.08) inset;
+      transition:transform .18s ease, background .18s ease, border-color .18s ease;
+    }
+
+    .nav a:hover {
+      background:rgba(255,255,255,.24);
+      border-color:rgba(255,255,255,.34);
+      transform:translateY(-1px);
+    }
+
+    .stats {
+      position:relative;
+      z-index:1;
+      display:grid;
+      grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+      gap:16px;
+      margin:20px 0 24px;
+    }
+
+    .stat {
+      background:rgba(255,255,255,.96);
+      border:1px solid var(--line-soft);
+      border-radius:20px;
+      box-shadow:var(--shadow-soft);
+      padding:19px 20px;
+      position:relative;
+      overflow:hidden;
+    }
+
+    .stat::before {
+      content:"";
+      position:absolute;
+      inset:0 0 auto 0;
+      height:4px;
+      background:linear-gradient(90deg,var(--primary),#38bdf8);
+    }
+
+    .stat::after {
+      content:"";
+      position:absolute;
+      right:-24px;
+      bottom:-28px;
+      width:96px;
+      height:96px;
+      border-radius:50%;
+      background:rgba(37,99,235,.06);
+    }
+
+    .stat .k {
+      color:var(--muted);
+      font-size:13px;
+      margin-bottom:9px;
+      font-weight:900;
+      letter-spacing:.03em;
+    }
+
+    .stat .v {
+      font-size:30px;
+      font-weight:900;
+      line-height:1.1;
+      color:#0f172a;
+      position:relative;
+      z-index:1;
+    }
+
+    .grid {
+      display:grid;
+      grid-template-columns:repeat(auto-fit,minmax(320px,1fr));
+      gap:18px;
+    }
+
+    .card {
+      background:rgba(255,255,255,.97);
+      border:1px solid var(--line-soft);
+      border-radius:var(--radius);
+      padding:23px;
+      box-shadow:var(--shadow-soft);
+      backdrop-filter:blur(8px);
+    }
+
+    .card h2,.card h3 {
+      margin-top:0;
+      margin-bottom:12px;
+      color:#0f172a;
+      font-weight:900;
+      letter-spacing:.01em;
+      line-height:1.35;
+    }
+
+    .muted {
+      color:var(--muted);
+      line-height:1.7;
+    }
+
+    .flash {
+      padding:14px 16px;
+      border-radius:16px;
+      margin-bottom:16px;
+      font-weight:850;
+      border:1px solid transparent;
+      box-shadow:var(--shadow-xs);
+    }
+    .flash.success { background:var(--success-bg); color:var(--success-text); border-color:#bbf7d0; }
+    .flash.warning { background:var(--warning-bg); color:var(--warning-text); border-color:#fde68a; }
+    .flash.danger { background:var(--danger-bg); color:var(--danger-text); border-color:#fecaca; }
+
+    label {
+      display:block;
+      font-weight:900;
+      margin:12px 0 7px;
+      color:#1e293b;
+      font-size:14px;
+    }
+
+    input,select,button,textarea {
+      width:100%;
+      padding:13px 14px;
+      font-size:15px;
+      border-radius:13px;
+      border:1px solid var(--line);
+      background:#fff;
+      outline:none;
+      transition:border-color .16s ease, box-shadow .16s ease, transform .16s ease, filter .16s ease;
+    }
+
+    input,select,textarea {
+      color:#0f172a;
+      box-shadow:0 1px 0 rgba(15,23,42,.02);
+    }
+
+    input:focus,select:focus,textarea:focus {
+      border-color:var(--primary-2);
+      box-shadow:0 0 0 4px rgba(37,99,235,.12);
+    }
+
+    button {
+      background:linear-gradient(135deg,var(--primary),var(--primary-2));
+      color:#fff;
+      border:none;
+      cursor:pointer;
+      font-weight:900;
+      letter-spacing:.02em;
+      box-shadow:0 12px 22px rgba(37,99,235,.18);
+    }
+
+    button:hover {
+      transform:translateY(-1px);
+      filter:brightness(1.035);
+    }
+
+    button.secondary {
+      background:linear-gradient(135deg,#475569,#334155);
+      box-shadow:0 12px 22px rgba(51,65,85,.16);
+    }
+
+    button.danger {
+      background:linear-gradient(135deg,#dc2626,#991b1b);
+      box-shadow:0 12px 22px rgba(220,38,38,.16);
+    }
+
+    .row {
+      display:grid;
+      grid-template-columns:1fr 1fr;
+      gap:12px;
+    }
+
+    .cta-grid {
+      display:grid;
+      grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+      gap:16px;
+    }
+
+    .cta {
+      display:block;
+      text-decoration:none;
+      color:inherit;
+      background:linear-gradient(180deg,#ffffff,#f8fafc);
+      border:1px solid var(--line-soft);
+      border-radius:20px;
+      padding:22px 22px 22px 24px;
+      box-shadow:var(--shadow-soft);
+      transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+      position:relative;
+      overflow:hidden;
+    }
+
+    .cta::before {
+      content:"";
+      position:absolute;
+      left:0;
+      top:0;
+      height:100%;
+      width:5px;
+      background:linear-gradient(180deg,var(--primary),#38bdf8);
+    }
+
+    .cta::after {
+      content:"";
+      position:absolute;
+      right:-34px;
+      bottom:-38px;
+      width:115px;
+      height:115px;
+      border-radius:50%;
+      background:rgba(37,99,235,.055);
+    }
+
+    .cta:hover {
+      transform:translateY(-2px);
+      box-shadow:var(--shadow);
+      border-color:#d7e3f3;
+    }
+
+    .cta .big {
+      font-size:21px;
+      font-weight:900;
+      margin-bottom:8px;
+      color:#0f172a;
+      position:relative;
+      z-index:1;
+    }
+
+    .pill {
+      display:inline-block;
+      padding:6px 10px;
+      border-radius:999px;
+      font-size:12px;
+      font-weight:900;
+      letter-spacing:.02em;
+    }
+    .pill.in { background:#dcfce7; color:#166534; }
+    .pill.out { background:#dbeafe; color:#1d4ed8; }
+    .pill.warn { background:#fef3c7; color:#92400e; }
+
+    table {
+      width:100%;
+      border-collapse:separate;
+      border-spacing:0;
+      font-size:14px;
+      overflow:hidden;
+      border:1px solid var(--line-soft);
+      border-radius:15px;
+      background:#fff;
+      box-shadow:var(--shadow-xs);
+    }
+
+    th,td {
+      border-bottom:1px solid var(--line-soft);
+      padding:12px 11px;
+      text-align:left;
+      vertical-align:top;
+    }
+
+    th {
+      background:#f1f5f9;
+      color:#334155;
+      font-weight:900;
+      white-space:nowrap;
+    }
+
+    td { color:#1e293b; }
+    tr:last-child td { border-bottom:none; }
+    tr:hover td { background:#f8fafc; }
+
     .small { font-size:13px; }
     .center { text-align:center; }
-    .page-note { margin-top:12px; color:var(--muted); font-size:13px; }
-    @media (max-width:640px) { .row { grid-template-columns:1fr; } .wrap { padding:14px; } .hero { padding:22px 18px; border-radius:22px; } .hero h1 { font-size:24px; } }
+    .page-note {
+      margin-top:12px;
+      color:var(--muted);
+      font-size:13px;
+      line-height:1.65;
+    }
+
+    @media (max-width:760px) {
+      .row { grid-template-columns:1fr; }
+      .wrap { padding:14px; }
+      .hero { padding:22px 18px; border-radius:22px; }
+      .hero h1 { font-size:24px; }
+      .hero-topline { flex-direction:row; align-items:flex-start; gap:10px; }
+      .hero-user-area { padding-top:0; }
+      .nav {
+        display:block;
+      }
+      .nav-left { gap:8px; padding-right:0; }
+      .nav-right { justify-self:end; align-self:start; }
+      .user-menu { max-width:100%; }
+      .user-menu summary { padding:7px 9px 7px 7px; gap:7px; }
+      .user-menu .avatar { width:28px; height:28px; font-size:13px; }
+      .user-menu .display-name { max-width:76px; font-size:13px; }
+      .user-dropdown { right:0; min-width:110px; top:calc(100% + 8px); }
+      .nav a { padding:8px 12px; font-size:13px; }
+      .card { padding:18px; }
+      .stats { grid-template-columns:1fr; }
+      th,td { padding:10px 9px; }
+    }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="hero">
-      <h1>{{ title }}</h1>
-      <p>{{ subtitle or "" }}</p>
-      <div class="nav">
-        <a href="{{ url_for('home') }}">首頁</a>
-        {% if show_admin_menu %}
-          <a href="{{ url_for('admin_page') }}">管理紀錄</a>
-          <a href="{{ url_for('current_staff_page') }}">目前員工</a>
-          <a href="{{ url_for('employee_list_page') }}">查看員工</a>
-          <a href="{{ url_for('unclosed_page') }}">未簽退查看</a>
-          <a href="{{ url_for('manual_page') }}">補登</a>
-          <a href="{{ url_for('report_page') }}">匯出報表</a>
-          <a href="{{ url_for('admin_register') }}">管理員註冊</a>
-          <a href="{{ url_for('admin_logout') }}">管理員登出</a>
-        {% elif is_user %}
-          <a href="{{ url_for('checkin') }}">打卡</a>
-          <a href="{{ url_for('user_profile') }}">個人時數</a>
-          <a href="{{ url_for('change_password') }}">修改密碼</a>
-          <a href="{{ url_for('user_logout') }}">登出</a>
-        {% elif not hide_user_nav %}
-        <a href="{{ url_for('user_login') }}">使用者登入</a>
-        <a href="{{ url_for('register_user_page') }}">註冊</a>
+      <div class="hero-topline">
+        <div class="hero-copy">
+          <h1>{{ title }}</h1>
+          <p>{{ subtitle or "" }}</p>
+        </div>
+        {% if is_user or show_admin_menu %}
+          <div class="hero-user-area">
+            <details class="user-menu">
+              <summary title="{{ current_name or current_sid }}">
+                <span class="avatar">{{ current_name[:1] if current_name else current_sid[:1] }}</span>
+                <span class="display-name">{{ current_name or current_sid }}</span>
+                <span class="chevron">▼</span>
+              </summary>
+              <div class="user-dropdown">
+                <div class="label">{{ '帳號' if show_admin_menu else '學號' }}</div>
+                <div class="value">{{ current_sid }}</div>
+                <div class="label">名稱</div>
+                <div class="value">{{ current_name or current_sid }}</div>
+                {% if show_admin_menu %}
+                  <a class="dropdown-link" href="{{ url_for('admin_logout') }}">登出</a>
+                {% else %}
+                  <a class="dropdown-link" href="{{ url_for('user_logout') }}">登出</a>
+                {% endif %}
+              </div>
+            </details>
+          </div>
         {% endif %}
+      </div>
+      <div class="nav">
+        <div class="nav-left">
+          {% if show_admin_menu %}
+            <a href="{{ url_for('home') }}">首頁</a>
+            <a href="{{ url_for('admin_page') }}">紀錄</a>
+            <a href="{{ url_for('current_staff_page') }}">在場員工</a>
+            <a href="{{ url_for('employee_list_page') }}">員工</a>
+            <a href="{{ url_for('unclosed_page') }}">未簽退紀錄</a>
+            <a href="{{ url_for('manual_page') }}">補登</a>
+            <a href="{{ url_for('report_page') }}">報表</a>
+          {% elif is_user %}
+          <a href="{{ url_for('home') }}">首頁</a>
+            <a href="{{ url_for('checkin') }}">打卡</a>
+            <a href="{{ url_for('user_profile') }}">個人時數</a>
+            <a href="{{ url_for('change_password') }}">修改密碼</a>
+          {% else %}
+            <a href="{{ url_for('register_user_page') }}">註冊</a>
+          {% endif %}
+        </div>
       </div>
     </div>
     {% with messages = get_flashed_messages(with_categories=true) %}
@@ -796,7 +1297,7 @@ BASE_HTML = """
 """
 
 
-def render_page(title: str, body: str, subtitle: str = "", hide_user_nav: bool = False):
+def render_page(title: str, body: str, subtitle: str = ""):
     return render_template_string(
         BASE_HTML,
         title=title,
@@ -804,7 +1305,8 @@ def render_page(title: str, body: str, subtitle: str = "", hide_user_nav: bool =
         subtitle=subtitle,
         show_admin_menu=is_admin(),
         is_user=is_user_logged_in(),
-        hide_user_nav=hide_user_nav,
+        current_sid=ADMIN_USERNAME if is_admin() else (current_user_sid() or ""),
+        current_name="管理者" if is_admin() else (get_user_name(current_user_sid()) if current_user_sid() else ""),
     )
 
 
@@ -831,29 +1333,22 @@ def home():
         </div>
         """
     elif is_user_logged_in():
-        sid = current_user_sid()
-        today = calculate_hours_for_day(sid, datetime.now().date(), include_running=True)
-        month = compute_employee_month_stats(sid, datetime.now().year, datetime.now().month)
         body = f"""
-        <div class="stats">
-          <div class="stat"><div class="k">登入使用者</div><div class="v" style="font-size:22px;">{sid}</div><div class="muted">{get_user_name(sid)}</div></div>
-          <div class="stat"><div class="k">今日已值班</div><div class="v">{today}</div></div>
-          <div class="stat"><div class="k">本月已到</div><div class="v">{month['worked']}</div></div>
-          <div class="stat"><div class="k">本月已欠</div><div class="v">{month['owed']}</div></div>
-        </div>
         <div class="cta-grid">
-          <a class="cta" href="/checkin"><div class="big">立即打卡</div></a>
-          <a class="cta" href="/profile"><div class="big">查看個人時數</div></a>
+          <a class="cta" href="/checkin">
+            <div class="big">立即打卡</div>
+            <div class="muted">進行簽到或簽退</div>
+          </a>
+          <a class="cta" href="/profile">
+            <div class="big">查看個人時數</div>
+            <div class="muted">查看今日已值班、本月已到與本月已欠時數</div>
+          </a>
         </div>
         """
     else:
-        body = """
-        <div class="card" style="max-width:640px;margin:40px auto;">
-          <h2>使用者入口</h2>
-          <p class="muted">請選擇登入或建立新帳號。</p>
-          <div class="cta-grid" style="margin-top:18px;">
-            <a class="cta" href="/login"><div class="big">使用者登入</div><div class="muted">登入後可打卡、查看今日與月份時數</div></a>
-          </div>
+        body = f"""
+        <div class="cta-grid">
+          <a class="cta" href="/login"><div class="big">使用者登入</div><div class="muted">登入後可打卡、查看今日與月份時數</div></a>
         </div>
         """
     return render_page("簽到退系統", body)
@@ -1012,20 +1507,19 @@ def checkin():
         if log_err:
             flash(log_err, "danger")
         elif action == "簽退":
-            flash(f"{sid} 已簽退 {t.strftime('%H:%M:%S')}｜今日累計 {total_hours} 小時", "success")
+            flash(f"{sid} 已簽退 {t.strftime('%H:%M:%S')}｜今日累計 {format_hours_minutes(total_hours)}", "success")
         else:
             flash(f"{sid} 已簽到 {t.strftime('%H:%M:%S')}", "success")
         return redirect(url_for("checkin"))
 
     today_done = calculate_hours_for_day(sid, now.date(), include_running=False)
     today_running = calculate_hours_for_day(sid, now.date(), include_running=True)
+    today_done_text = format_hours_minutes(today_done)
+    today_running_text = format_hours_minutes(today_running)
     btn_text = "我要簽退" if action == "簽退" else "我要簽到"
     note = "目前偵測為已簽到未簽退，下一步會執行簽退。" if action == "簽退" else "目前沒有進行中的簽到，下一步會執行簽到。"
     body = f"""
     <div class="stats">
-      <div class="stat"><div class="k">使用者</div><div class="v" style="font-size:22px;">{sid}</div><div class="muted">{get_user_name(sid)}</div></div>
-      <div class="stat"><div class="k">今日已完成時數</div><div class="v">{today_done}</div></div>
-      <div class="stat"><div class="k">含目前進行中</div><div class="v">{today_running}</div></div>
       <div class="stat"><div class="k">下一個動作</div><div class="v">{action}</div></div>
     </div>
     <div class="card" style="max-width:520px;margin:0 auto;">
@@ -1055,6 +1549,15 @@ def user_profile():
     today_done = calculate_hours_for_day(sid, now.date(), include_running=False)
     today_running = calculate_hours_for_day(sid, now.date(), include_running=True)
 
+    today_done_text = format_hours_minutes(today_done)
+    today_running_text = format_hours_minutes(today_running)
+    worked_text = format_hours_minutes(stats["worked"])
+    required_text = format_hours_minutes(stats["required"])
+    owed_text = format_hours_minutes(stats["owed"])
+    extra_text = format_hours_minutes(stats["extra"])
+    net_prefix = "-" if stats["net"] < 0 else ""
+    net_text = net_prefix + format_hours_minutes(abs(stats["net"]))
+
     start_dt, end_dt = month_range(year, month)
     _, hours_by_day, missing = compute_hours_in_range(start_dt, end_dt)
     day_rows = []
@@ -1062,7 +1565,7 @@ def user_profile():
         key = d.strftime("%Y-%m-%d")
         val = round(float(hours_by_day.get((sid, key), 0.0)), 2)
         if val > 0:
-            day_rows.append(f"<tr><td>{key}</td><td>{val}</td></tr>")
+            day_rows.append(f"<tr><td>{key}</td><td>{format_hours_minutes(val)}</td></tr>")
     day_html = "".join(day_rows) or '<tr><td colspan="2" class="muted center">此月份尚無已完成簽到退時數</td></tr>'
     missing_html = "".join(
         f"<tr><td>{m[1]}</td><td>{pd.to_datetime(m[2]).strftime('%Y-%m-%d %H:%M:%S')}</td></tr>"
@@ -1071,10 +1574,9 @@ def user_profile():
 
     body = f"""
     <div class="stats">
-      <div class="stat"><div class="k">今日已值班</div><div class="v">{today_done}</div></div>
-      <div class="stat"><div class="k">含目前進行中</div><div class="v">{today_running}</div></div>
-      <div class="stat"><div class="k">{year}-{month:02d} 已到</div><div class="v">{stats['worked']}</div></div>
-      <div class="stat"><div class="k">{year}-{month:02d} 已欠</div><div class="v">{stats['owed']}</div></div>
+      <div class="stat"><div class="k">今日已累計</div><div class="v">{today_running_text}</div></div>
+      <div class="stat"><div class="k">{year}-{month:02d} 已到</div><div class="v">{worked_text}</div></div>
+      <div class="stat"><div class="k">{year}-{month:02d} 已欠</div><div class="v">{owed_text}</div></div>
     </div>
     <div class="grid">
       <div class="card">
@@ -1091,11 +1593,11 @@ def user_profile():
       <div class="card">
         <h2>月份摘要</h2>
         <table><tbody>
-          <tr><th>已到時數</th><td>{stats['worked']}</td></tr>
-          <tr><th>應到時數</th><td>{stats['required']}</td></tr>
-          <tr><th>已欠時數</th><td>{stats['owed']}</td></tr>
-          <tr><th>多做時數</th><td>{stats['extra']}</td></tr>
-          <tr><th>淨時數</th><td>{stats['net']}</td></tr>
+          <tr><th>已到時數</th><td>{worked_text}</td></tr>
+          <tr><th>應到時數</th><td>{required_text}</td></tr>
+          <tr><th>已欠時數</th><td>{owed_text}</td></tr>
+          <tr><th>多做時數</th><td>{extra_text}</td></tr>
+          <tr><th>淨時數</th><td>{net_text}</td></tr>
         </tbody></table>
       </div>
     </div>
@@ -1117,22 +1619,16 @@ def user_profile():
 # ===================== Routes：管理員 =====================
 @app.route("/admin-login", methods=["GET", "POST"])
 def admin_login():
-    if admin_count() == 0:
-        flash("尚未建立管理員帳號，請先註冊第一個管理員。", "warning")
-        return redirect(url_for("admin_register"))
-
     if request.method == "POST":
         username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
-        if verify_admin_password(username, password):
+        password = request.form.get("password", "").strip()
+        if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
             session.pop("user_sid", None)
             session["is_admin"] = True
-            session["admin_username"] = username
             flash("管理員登入成功", "success")
             return redirect(url_for("admin_page"))
         flash("帳號或密碼錯誤", "danger")
         return redirect(url_for("admin_login"))
-
     body = """
     <div class="card" style="max-width:420px;margin:40px auto;">
       <h2>管理員登入</h2>
@@ -1141,64 +1637,16 @@ def admin_login():
         <label>密碼</label><input type="password" name="password" required>
         <div style="height:12px"></div><button type="submit">登入</button>
       </form>
-      <div class="page-note">新增管理員需由已登入管理員建立；若尚無管理員，系統會開放建立第一個管理員。</div>
     </div>
     """
-    return render_page("管理員登入", body, hide_user_nav=True)
-
-
-@app.route("/admin-register", methods=["GET", "POST"])
-def admin_register():
-    first_admin = admin_count() == 0
-    if not first_admin and not is_admin():
-        flash("新增管理員帳號需先以管理員身分登入。", "warning")
-        return redirect(url_for("admin_login"))
-
-    if request.method == "POST":
-        username = request.form.get("username", "").strip()
-        name = request.form.get("name", "").strip()
-        password = request.form.get("password", "")
-        confirm = request.form.get("confirm", "")
-        if password != confirm:
-            flash("兩次密碼不一致。", "danger")
-            return redirect(url_for("admin_register"))
-        ok, msg = add_admin(username, name, password)
-        flash(msg, "success" if ok else "danger")
-        if ok:
-            if first_admin:
-                return redirect(url_for("admin_login"))
-            return redirect(url_for("admin_page"))
-        return redirect(url_for("admin_register"))
-
-    note = "目前尚無管理員，請建立第一個管理員帳號。" if first_admin else "建立新的管理員帳號。"
-    body = f"""
-    <div class="card" style="max-width:520px;margin:40px auto;">
-      <h2>管理員註冊</h2>
-      <p class="muted">{note}</p>
-      <form method="post">
-        <label>管理員帳號</label>
-        <input name="username" placeholder="例如 admin01" required>
-        <label>管理員姓名</label>
-        <input name="name" required>
-        <label>密碼</label>
-        <input type="password" name="password" minlength="6" required>
-        <label>確認密碼</label>
-        <input type="password" name="confirm" minlength="6" required>
-        <div style="height:12px"></div>
-        <button type="submit">建立管理員帳號</button>
-      </form>
-      <div class="page-note">帳號只能使用英文、數字與底線，長度 4 到 30 個字。</div>
-    </div>
-    """
-    return render_page("管理員註冊", body, hide_user_nav=True)
+    return render_page("管理員登入", body)
 
 
 @app.route("/admin-logout")
 def admin_logout():
     session.pop("is_admin", None)
-    session.pop("admin_username", None)
     flash("已登出管理員模式", "success")
-    return redirect(url_for("admin_page"))
+    return redirect(url_for("admin_login"))
 
 
 @app.route("/admin")
@@ -1695,7 +2143,6 @@ if __name__ == "__main__":
     print(f"BASE_DIR = {BASE_DIR}")
     print(f"DATA_FILE = {DATA_FILE}")
     print(f"USER_FILE = {USER_FILE}")
-    print(f"ADMIN_FILE = {ADMIN_FILE}")
     print(f"MANUAL_FILE = {MANUAL_FILE}")
     try:
         from waitress import serve
